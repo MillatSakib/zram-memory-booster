@@ -23,6 +23,30 @@ echo "============================================================"
 echo "  zram-memory-booster: Tiered zRAM + Emergency SSD Swap     "
 echo "============================================================"
 
+unmask_swap_units() {
+  local unit unit_path
+  for unit in swap.target dev-zram0.swap systemd-zram-setup@zram0.service swapfile.swap swap.img.swap; do
+    if [ "$(systemctl show -p LoadState --value "$unit" 2>/dev/null || true)" = "masked" ]; then
+      echo "Notice: Masked systemd unit '$unit' unmask kora hocche..."
+      systemctl unmask "$unit" || true
+    fi
+    unit_path="/etc/systemd/system/${unit}"
+    if [ -L "$unit_path" ] && [ "$(readlink -f "$unit_path" 2>/dev/null || true)" = "/dev/null" ]; then
+      echo "Notice: Stale mask symlink '$unit_path' remove kora hocche..."
+      rm -f "$unit_path"
+    fi
+  done
+
+  for unit_path in /etc/systemd/system/*.swap; do
+    [ -e "$unit_path" ] || [ -L "$unit_path" ] || continue
+    if [ -L "$unit_path" ] && [ "$(readlink -f "$unit_path" 2>/dev/null || true)" = "/dev/null" ]; then
+      unit="$(basename "$unit_path")"
+      echo "Notice: Masked swap unit '$unit' unmask kora hocche jate boot-e swap.target fail na kore..."
+      systemctl unmask "$unit" 2>/dev/null || rm -f "$unit_path"
+    fi
+  done
+}
+
 echo "[1/7] zswap disable ebong zram kernel module load kora hocche..."
 if [ -w /sys/module/zswap/parameters/enabled ]; then
   echo N > /sys/module/zswap/parameters/enabled || true
@@ -35,6 +59,7 @@ apt-get update -qq
 apt-get install -y -qq systemd-zram-generator python3
 
 echo "[3/7] /etc/systemd/zram-generator.conf configure kora hocche..."
+unmask_swap_units
 cat <<'EOF' > /etc/systemd/zram-generator.conf
 [zram0]
 zram-size = ram * 0.85
@@ -121,7 +146,10 @@ chmod 0644 "$tmp_fstab"
 mv "$tmp_fstab" /etc/fstab
 trap - EXIT
 
-swapon -a
+unmask_swap_units
+systemctl daemon-reload
+systemctl start swapfile.swap || swapon -a
+systemctl start swap.target || true
 
 echo "[6/7] 99% RAM critical-swap-guard daemon install ebong enable kora hocche..."
 cat <<'GUARD_EOF' > /usr/local/sbin/critical-swap-guard
@@ -417,5 +445,10 @@ echo ""
 echo "--- free -h ---"
 free -h
 echo ""
-echo "--- critical-swap-guard.service ---"
-systemctl is-active critical-swap-guard.service
+echo "--- systemd swap & guard units ---"
+for unit in swap.target dev-zram0.swap swapfile.swap critical-swap-guard.service; do
+  printf "%-30s active=%-10s load=%s\n" \
+    "$unit" \
+    "$(systemctl is-active "$unit" 2>/dev/null || echo inactive)" \
+    "$(systemctl show -p LoadState --value "$unit" 2>/dev/null || echo unknown)"
+done
